@@ -14,6 +14,8 @@
       "author": {
         "name": "Michael Scovetta"
       },
+      "homepage": "https://github.com/scovetta/minimize-vuln-report",
+      "repository": "https://github.com/scovetta/minimize-vuln-report",
       "license": "MIT",
       "category": "security",
       "keywords": [
