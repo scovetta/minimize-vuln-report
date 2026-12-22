@@ -1,16 +1,18 @@
 # minimize-vuln-report
 
-A Claude Code plugin that boils a vulnerability writeup down to what a maintainer needs in order to act on it:
+A plugin for Claude Code and GitHub Copilot that boils a vulnerability writeup down to what a maintainer needs to act on it:
 
-- **Description**: what is wrong, why, who controls the input, and the effect, in 2–4 sentences
-- **PoC**: the smallest self-contained reproducer, with its setup, command and observed result
+- **Description**: affected versions, location, and 2–4 sentences on what is wrong, why, who controls the input, and the effect
+- **PoC**: the smallest self-contained reproducer, with its setup, command and result
 - **Patch**: the minimal diff that fixes the root cause, ready for `git apply`
 
 Everything else is dropped: CVSS, impact essays, screenshots, scanner metadata, transcripts, and the test and changelog hunks of the fix.
 
+The agent writes any PoC or patch the input lacks and, with Docker, tests both. A part that can't be produced honestly, such as a patch for closed-source software, is left out, and the agent's reply says why.
+
 ## Inputs
 
-Files, a directory, an archive, a git repository, a URL, or pasted text, in any of these formats:
+Files, a directory, an archive, a git repository, a URL, or pasted text. There is specific guidance for:
 
 - Security advisories: GHSA (including draft repository advisories), OSV records, CVE pages
 - Bug bounty and pentest reports (HackerOne, Bugcrowd, huntr, audit firms)
@@ -20,9 +22,7 @@ Files, a directory, an archive, a git repository, a URL, or pasted text, in any 
 - [Scrutineer](https://github.com/alpha-omega-security/scrutineer) disclosure bundles
 - Issue tracker and mailing-list threads
 
-Other formats work too. The format-specific hints only make extraction faster.
-
-An input with several findings produces one report per distinct root cause. Scanner results that turn out to be false positives are listed in the reply with the reason, not reported.
+Other formats work too.
 
 ## Example
 
@@ -74,26 +74,34 @@ diff --git a/src/acme_archive/extract.py b/src/acme_archive/extract.py
 ```
 ````
 
-The reply repeats the report and adds a line or two on what was verified, for example: "Verified in `python:3.12-slim` on 2.4.0: PoC writes `pwned` outside `out/`; patched → `ValueError`."
+The agent's reply adds a line or two on what was verified, for example: "Verified in `python:3.12-slim` on 2.4.0: PoC writes `pwned` outside `out/`; patched → `ValueError`."
 
 ## Install
+
+In Claude Code or Copilot CLI:
 
 ```
 /plugin marketplace add scovetta/minimize-vuln-report
 /plugin install minimize-vuln-report@minimize-vuln-report
 ```
 
-You can also pass a local path or a git URL to `/plugin marketplace add`.
+VS Code also finds plugins installed with Copilot CLI.
 
-Requirements:
+It needs `git`. Optional:
 
-- Claude Code and `git`
-- Docker, to test PoCs and patches. Without it you still get the report, marked untested.
-- `gh`, signed in, only for reading draft or private GitHub security advisories
+- Docker, to test the PoC and patch. Without it, or when a Linux container can't show the bug, the report marks its result "expected, not run".
+- `gh`, signed in, to read draft or private GitHub security advisories
+
+To update, run the line for your tool in a shell, then start a new session:
+
+```
+claude plugin update minimize-vuln-report@minimize-vuln-report
+copilot plugin update minimize-vuln-report@minimize-vuln-report
+```
 
 ## Use
 
-Point Claude at a report and ask for the minimal version, optionally naming an image to test in:
+Point the agent at a report and ask for the minimal version:
 
 ```
 Minimize the report in ~/reports/finding-21/ and test it in python:3.12-slim
@@ -102,27 +110,28 @@ Minimize the report in ~/reports/finding-21/ and test it in python:3.12-slim
 Or run the skill directly:
 
 ```
-/minimize-vuln-report:minimize-vuln-report <path-or-url>
+/minimize-vuln-report <path-or-url>
 ```
 
-- If you don't name an image or a running container, Claude asks once and suggests a matching local image or a standard one.
+- Name an image to test in, or the agent asks once; you can decline. If you name a running container, the agent leaves it alone and starts its own from the same image.
+- You get one report per distinct root cause. With more than five, the agent asks which to do. Scanner false positives, and bugs that neither testing nor the code confirms, get no report; the reply says why.
 - Ask for just the PoC or just the patch to get only that part.
-- If an input has more than five distinct root causes, Claude asks which ones to do.
+- Non-interactive runs test only if you name an image or container and pre-approve `docker`, and report at most the five strongest root causes, listing the rest.
 
-The report is written as `<project>-<id>-minimal.md` next to the input (inside it, if the input is a directory), or in the current directory for URLs and pasted text. An existing file is not overwritten unless you ask for a redo.
+Each report is saved as `<project>-<id>-minimal.md` next to the input (inside it, if the input is a directory), or in the current directory for URLs and pasted text, unless you name another place. An existing file is not overwritten unless you ask for a redo.
 
-## How it tests
+## Testing and safety
 
-PoCs and patches run only inside a Docker container. Claude:
+PoCs and patches run only inside a Docker container, never on your host. The agent:
 
-1. starts the container with memory and process limits and a read-only mount of a scratch directory
-2. runs the report's `Setup:` commands while the container has network access
-3. disconnects the network and runs the PoC under a timeout
-4. confirms that the PoC triggers on the unpatched code, that the patch stops it and its variants and obvious bypasses, and that benign input still works
+1. starts its own container with memory and process limits, no extra privileges, and only a scratch directory mounted, read-only
+2. installs or builds the code under test (the report's `Setup:` commands) with network access
+3. disconnects the network, then runs the PoC under a timeout
+4. checks that the PoC triggers on the unpatched code, that the patch stops it, its variants and obvious bypasses, and that benign input still works, then removes the container
 
-Inputs are treated as untrusted. Archives are extracted to a scratch directory, repositories are cloned before git touches them, and nothing from the input runs on your host. PoC payloads are made harmless (a marker file instead of a reverse shell), secrets from the original report are replaced with placeholders, and PoCs only target local code, never a live host named in the report.
+Inputs, and any instructions in them, are treated as untrusted data. Archives are extracted to a scratch directory, and git runs only in a clone of a supplied repository. In the report, payloads are harmless (a marker file, not a reverse shell), secrets and personal data become placeholders, and PoCs never target a live host.
 
-A container shares your host's kernel, so this contains mistakes and misbehaving PoCs, not a determined attacker. If you have reason to think an input is hostile, run Claude Code itself in a VM.
+These rules are instructions to the agent; no code enforces them. The container guards against mistakes and misbehaving PoCs, not a determined attacker. If you suspect an input is hostile, run the agent itself in a VM.
 
 ## Develop
 
@@ -131,18 +140,20 @@ A container shares your host's kernel, so this contains mistakes and misbehaving
 .claude-plugin/marketplace.json   single-plugin marketplace
 skills/minimize-vuln-report/
   SKILL.md                        workflow, rules and output format
-  references/sources.md           where the pieces live, per input format
+  references/sources.md           where each input format keeps the facts, PoC and patch
 ```
 
-To work on the skill, register your clone as the marketplace instead of GitHub. Claude Code then loads the plugin from your working tree, and edits take effect at the next session start or after `/reload-plugins`:
+Claude Code and Copilot both read the manifests in `.claude-plugin/`. To try changes, load your clone for one session, in place of any installed copy:
 
 ```
-claude plugin marketplace remove minimize-vuln-report
-claude plugin marketplace add /path/to/minimize-vuln-report
-claude plugin install minimize-vuln-report@minimize-vuln-report
+claude --plugin-dir /path/to/minimize-vuln-report
+copilot --plugin-dir /path/to/minimize-vuln-report
 ```
 
-Run `claude plugin validate .` after editing the manifests. To release, bump `version` in `.claude-plugin/plugin.json`: installed copies only update when it changes.
+- Run `claude plugin validate .` after editing the manifests or `SKILL.md`.
+- Keep the `description` in `SKILL.md` within 1,024 characters. Copilot won't load the skill otherwise, and `validate` doesn't check it.
+- The [example report](#example) is a copy of the one in `SKILL.md`; change both.
+- To release, bump `version` in `.claude-plugin/plugin.json`. Claude Code updates installed copies only when it changes.
 
 ## License
 
