@@ -2,13 +2,15 @@
 
 A plugin for Claude Code and GitHub Copilot that boils a vulnerability writeup down to what a maintainer needs to act on it:
 
-- **Description**: affected versions, location, and 2–4 sentences on what is wrong, why, who controls the input, and the effect
-- **PoC**: the smallest self-contained reproducer, with its setup, command and result
+- **Description**: affected versions, location, the commit that introduced the bug if known, and 2–4 sentences on what is wrong, why, who controls the input, the conditions it needs, and the effect
+- **PoC**: the smallest self-contained reproducer, with its setup, command and result, and the versions and commits it was tested on
 - **Patch**: the minimal diff that fixes the root cause, ready for `git apply`
 
 Everything else is dropped: CVSS, impact essays, screenshots, scanner metadata, transcripts, and the test and changelog hunks of the fix.
 
 The agent writes any PoC or patch the input lacks and, with Docker, tests both. A part that can't be produced honestly, such as a patch for closed-source software, is left out, and the agent's reply says why.
+
+If the project has its own reporting policy, the agent follows it where it differs, for example by writing plain text or leaving out an AI-written patch. The reply lists what the policy leaves to you, such as disclosing AI use.
 
 ## Inputs
 
@@ -31,9 +33,9 @@ Given a 30 KB bug bounty report with screenshots, a CVSS rationale, a Flask app 
 ````markdown
 # Path traversal in acme_archive.extract_all
 
-`acme-archive <= 2.4.0` · `src/acme_archive/extract.py:11`
+`acme-archive <= 2.4.0` · `src/acme_archive/extract.py:11` · introduced in `a41be07c55d2`
 
-`extract_all()` builds each output path with `os.path.join(dest, info.filename)` and never checks that the result stays inside `dest`. Member names come from the archive, so anyone who supplies a zip can use `../` segments or an absolute name to write files anywhere the process can, such as an application's code or config when it extracts uploaded archives.
+`extract_all()` builds each output path with `os.path.join(dest, info.filename)` and never checks that the result stays inside `dest`. Member names come from the archive, so anyone who supplies a zip can use `../` segments or an absolute name to write files anywhere the process can, such as an application's code or config. Every caller that extracts an untrusted zip is affected; no option or privilege is needed.
 
 ## PoC
 
@@ -50,6 +52,7 @@ extract_all(buf, "out")
 - Setup: `python3 -m venv v && v/bin/pip install acme-archive==2.4.0`
 - Run: `v/bin/python poc.py`
 - Result: `pwned` is written next to `out/`, outside the extraction directory
+- Tested: 2.4.0 and `main` at `3f1c2ab90d4e` (Python 3.12): both write `pwned`; with the patch, `ValueError`
 
 ## Patch
 
@@ -74,7 +77,7 @@ diff --git a/src/acme_archive/extract.py b/src/acme_archive/extract.py
 ```
 ````
 
-The agent's reply adds a line or two on what was verified, for example: "Verified in `python:3.12-slim` on 2.4.0: PoC writes `pwned` outside `out/`; patched → `ValueError`."
+The agent's reply adds a few lines on how it was tested and what the project's policy asks for, for example: "Ran in `python:3.12-slim`. The patch also blocks an absolute path and `out-evil`, and a normal zip still extracts."
 
 ## Install
 
@@ -118,7 +121,7 @@ Or run the skill directly:
 - Ask for just the PoC or just the patch to get only that part.
 - Non-interactive runs test only if you name an image or container and pre-approve `docker`, and report at most the five strongest root causes, listing the rest.
 
-Each report is saved as `<project>-<id>-minimal.md` next to the input (inside it, if the input is a directory), or in the current directory for URLs and pasted text, unless you name another place. An existing file is not overwritten unless you ask for a redo.
+Each report is saved as `<project>-<id>-minimal.md` (`.txt` if plain text) next to the input (inside it, if the input is a directory), or in the current directory for URLs and pasted text, unless you name another place. An existing file is not overwritten unless you ask for a redo.
 
 ## Testing and safety
 
